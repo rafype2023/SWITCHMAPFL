@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Florida Switch Replacement</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- Leaflet CSS y JS (Mapas) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  
+  <!-- SheetJS (Lector de Excel) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  
+  <!-- React y ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  
+  <!-- Babel (Para compilar JSX en el navegador) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans">
+  
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    // --- Iconos SVG ---
+    const UploadIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>;
+    const MapIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>;
+    const ListIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>;
+    const AlertCircleIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>;
+    const CheckCircle2Icon = () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>;
+    const ServerIcon = ({ size = 24, className = "" }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>;
+    const SearchIcon = ({ className = "" }) => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>;
+
+    // --- Función para limpiar coordenadas de Florida (Mejorada) ---
+    const parseCoordinate = (coordStr) => {
+      if (!coordStr) return { lat: NaN, lon: NaN };
+      const str = String(coordStr).trim().toUpperCase();
+      
+      // Extraer únicamente los números (ignorando símbolos de grados o texto raro)
+      const numbers = str.match(/-?\d+(\.\d+)?/g);
+      if (!numbers || numbers.length < 2) return { lat: NaN, lon: NaN };
+
+      let lat = parseFloat(numbers[0]);
+      let lon = parseFloat(numbers[1]);
+
+      // Si contiene una 'S' (Sur), la latitud debe ser negativa
+      if (str.includes('S') && lat > 0) lat = -lat;
+      
+      // Si contiene una 'W' (Oeste), la longitud debe ser negativa obligatoriamente
+      if (str.includes('W') && lon > 0) lon = -lon;
+
+      // Por si acaso pusieron la longitud primero en el Excel
+      if (Math.abs(lat) > 90) {
+        const temp = lat;
+        lat = lon;
+        lon = temp;
+      }
+
+      return { lat, lon };
+    };
+
+    // --- Datos Iniciales de Muestra (Florida) ---
+    const INITIAL_DATA = [
+      { "Hostname": "FBF-BR02-SW1", "IP Address": "10.87.202.9", "Location Name": "Westchester", "Serial Number": "WS-2960X-24PS-L", "Physical Address": "9290 SW 40th St., Miami, FL 33165", "Coordinates": "25.7335∘ N, 80.3458∘ W", "Completed": "N" },
+      { "Hostname": "FBF-BR14-SW1", "IP Address": "10.87.21.9", "Location Name": "Brickell", "Serial Number": "WS-2960X-24PS-L", "Physical Address": "848 Brickell Ave, Miami, FL 33131", "Coordinates": "25.7661∘ N, 80.1916∘ W", "Completed": "N" },
+      { "Hostname": "FBF-BR01-SW1", "IP Address": "10.87.201.9", "Location Name": "Coral Gables", "Serial Number": "FCW1921A4P3", "Physical Address": "2990 Ponce de Leon Blvd., Coral Gables, FL 33134", "Coordinates": "25.7423∘ N, 80.2588∘ W", "Completed": "N" },
+      { "Hostname": "FBF-BR07-SW1", "IP Address": "10.87.205.9", "Location Name": "Deerfield", "Serial Number": "F0C210V1V2L", "Physical Address": "1898-A West Hillsboro Blvd., Deerfield Beach, FL 33442", "Coordinates": "26.3185∘ N, 80.1342∘ W", "Completed": "Y" } // Ejemplo completado
+    ];
+
+    const iconGreenSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" fill="#10b981"><path d="M172.268 501.67C26.97 291.031 0 269.413 0 192 0 85.961 85.961 0 192 0s192 85.961 192 192c0 77.413-26.97 99.031-172.268 309.67-9.535 13.774-29.93 13.773-39.464 0zM192 272c44.183 0 80-35.817 80-80s-35.817-80-80-80-80 35.817-80 80 35.817 80 80 80z"/></svg>`;
+    const iconBlackSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" fill="#1f2937"><path d="M172.268 501.67C26.97 291.031 0 269.413 0 192 0 85.961 85.961 0 192 0s192 85.961 192 192c0 77.413-26.97 99.031-172.268 309.67-9.535 13.774-29.93 13.773-39.464 0zM192 272c44.183 0 80-35.817 80-80s-35.817-80-80-80-80 35.817-80 80 35.817 80 80 80z"/></svg>`;
+
+    const iconGreenUrl = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(iconGreenSvg)}`;
+    const iconBlackUrl = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(iconBlackSvg)}`;
+
+    // --- Componente Mapa ---
+    const LeafletMap = ({ locations }) => {
+      const mapRef = useRef(null);
+      const mapInstanceRef = useRef(null);
+      const markersRef = useRef([]);
+
+      useEffect(() => {
+        if (!window.L || !mapRef.current) return;
+
+        if (!mapInstanceRef.current) {
+          // Centrar por defecto en Florida Central
+          mapInstanceRef.current = window.L.map(mapRef.current).setView([27.7662, -81.6867], 7);
+          window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap &copy; CARTO',
+            subdomains: 'abcd',
+            maxZoom: 19
+          }).addTo(mapInstanceRef.current);
+        }
+
+        const map = mapInstanceRef.current;
+        markersRef.current.forEach(marker => map.removeLayer(marker));
+        markersRef.current = [];
+
+        const greenIcon = window.L.icon({ iconUrl: iconGreenUrl, iconSize: [32, 48], iconAnchor: [16, 48], popupAnchor: [0, -48] });
+        const blackIcon = window.L.icon({ iconUrl: iconBlackUrl, iconSize: [32, 48], iconAnchor: [16, 48], popupAnchor: [0, -48] });
+
+        const bounds = window.L.latLngBounds();
+        let hasValidPoints = false;
+
+        Object.values(locations).forEach(loc => {
+          if (!loc.lat || !loc.lon) return;
+
+          // 'N' significa pendiente (Green). 'Y' o distinto de N asume completado (Black).
+          const isPending = loc.status === 'N';
+          const markerIcon = isPending ? greenIcon : blackIcon;
+          const marker = window.L.marker([loc.lat, loc.lon], { icon: markerIcon }).addTo(map);
+          
+          // Calcular estadísticas para esta ubicación específica
+          const totalSwitches = loc.switches.length;
+          const completedSwitches = loc.switches.filter(sw => String(sw['Completed']).trim().toUpperCase() !== 'N').length;
+          const pendingSwitches = totalSwitches - completedSwitches;
+
+          const popupContent = `
+            <div class="p-2 min-w-[280px]">
+              <h3 class="font-bold text-lg mb-1 text-gray-800">${loc.siteName || 'Sitio'}</h3>
+              <p class="text-[11px] text-gray-500 mb-2 border-b pb-2 leading-tight">${loc.address}</p>
+              
+              <div class="mb-3 flex gap-2 text-center text-xs">
+                <div class="flex-1 bg-blue-50 rounded p-1.5 border border-blue-100 shadow-sm">
+                  <div class="font-bold text-blue-700 text-lg leading-none">${totalSwitches}</div>
+                  <div class="text-[9px] text-blue-600 uppercase font-semibold mt-1">Total</div>
+                </div>
+                <div class="flex-1 bg-green-50 rounded p-1.5 border border-green-100 shadow-sm">
+                  <div class="font-bold text-green-600 text-lg leading-none">${pendingSwitches}</div>
+                  <div class="text-[9px] text-green-600 uppercase font-semibold mt-1">Pendientes</div>
+                </div>
+                <div class="flex-1 bg-slate-100 rounded p-1.5 border border-slate-200 shadow-sm">
+                  <div class="font-bold text-slate-700 text-lg leading-none">${completedSwitches}</div>
+                  <div class="text-[9px] text-slate-600 uppercase font-semibold mt-1">Completos</div>
+                </div>
+              </div>
+
+              <div class="max-h-52 overflow-y-auto pr-2">
+                <p class="text-sm font-semibold text-gray-600 mb-2">Detalle de equipos:</p>
+                <ul class="text-sm space-y-2">
+                  ${loc.switches.map(sw => {
+                    const swPending = String(sw['Completed']).trim().toUpperCase() === 'N';
+                    return `
+                    <li class="flex flex-col border-b border-gray-200 pb-2 last:border-0">
+                      <div class="flex justify-between items-start mb-1">
+                        <span class="font-mono text-xs font-bold text-slate-800" title="${sw['Hostname']}">${sw['Hostname'] || 'Desconocido'}</span>
+                        <span class="font-bold text-xs px-1.5 py-0.5 rounded ${swPending ? 'bg-green-100 text-green-700' : 'bg-slate-200 text-slate-800'}">
+                          ${swPending ? 'N' : (sw['Completed'] || 'Y')}
+                        </span>
+                      </div>
+                      <div class="text-[11px] text-gray-600 bg-slate-50 p-1.5 rounded border border-slate-100">
+                        <div class="flex justify-between mb-0.5"><span class="font-medium text-slate-500">IP:</span> <span>${sw['IP Address'] || 'N/A'}</span></div>
+                        <div class="flex justify-between"><span class="font-medium text-slate-500">SN / Model:</span> <span class="truncate ml-2" title="${sw['Serial Number']}">${sw['Serial Number'] || 'N/A'}</span></div>
+                      </div>
+                    </li>
+                    `
+                  }).join('')}
+                </ul>
+              </div>
+            </div>
+          `;
+          
+          marker.bindPopup(popupContent);
+          markersRef.current.push(marker);
+          bounds.extend([loc.lat, loc.lon]);
+          hasValidPoints = true;
+        });
+
+        if (hasValidPoints) {
+          map.fitBounds(bounds, { padding: [50, 50] });
+        }
+      }, [locations]);
+
+      return <div ref={mapRef} className="w-full h-full rounded-lg shadow-inner z-0" style={{ minHeight: '500px' }} />;
+    };
+
+    // --- Componente Principal ---
+    function App() {
+      const [data, setData] = useState(INITIAL_DATA);
+      const [activeTab, setActiveTab] = useState('map');
+      const [searchTerm, setSearchTerm] = useState('');
+
+      const handleFileUpload = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+          if (!window.XLSX) {
+            alert('La librería para procesar Excel aún se está cargando o hubo un error al cargarla.');
+            return;
+          }
+
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            try {
+              const arrayBuffer = evt.target.result;
+              const workbook = window.XLSX.read(arrayBuffer, { type: 'array' });
+              const firstSheetName = workbook.SheetNames[0];
+              const worksheet = workbook.Sheets[firstSheetName];
+              const jsonData = window.XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+
+              if (jsonData.length > 0) {
+                setData(jsonData);
+              } else {
+                alert('El archivo Excel parece estar vacío.');
+              }
+            } catch (error) {
+              console.error("Error leyendo el Excel: ", error);
+              alert('Hubo un error al procesar el archivo. Asegúrate de que sea un archivo Excel válido (.xlsx o .xls).');
+            }
+          };
+          reader.readAsArrayBuffer(file);
+        }
+      };
+
+      const locations = useMemo(() => {
+        const locs = {};
+        data.forEach(item => {
+          const coords = parseCoordinate(item['Coordinates']);
+          if (isNaN(coords.lat) || isNaN(coords.lon)) return;
+
+          const key = `${coords.lat},${coords.lon}`;
+          const statusValue = String(item['Completed'] || '').trim().toUpperCase();
+          
+          if (!locs[key]) {
+            locs[key] = {
+              lat: coords.lat, 
+              lon: coords.lon,
+              siteName: item['Location Name'] || 'Ubicación Desconocida',
+              address: item['Physical Address'] || '',
+              switches: [],
+              status: 'Y' // Asume completado
+            };
+          }
+          locs[key].switches.push(item);
+
+          // Si hay al menos un 'N' (No completado), marcamos todo el pin como pendiente (N)
+          if (statusValue === 'N') {
+            locs[key].status = 'N';
+          }
+        });
+        return locs;
+      }, [data]);
+
+      const stats = useMemo(() => {
+        let total = data.length;
+        let pending = 0;
+        let completed = 0;
+        data.forEach(item => {
+          const val = String(item['Completed']).trim().toUpperCase();
+          if (val === 'N') pending++;
+          else completed++; // Asumimos que cualquier cosa distinta a N es completado
+        });
+        return { total, pending, completed };
+      }, [data]);
+
+      const filteredData = useMemo(() => {
+        if (!searchTerm) return data;
+        const lower = searchTerm.toLowerCase();
+        return data.filter(item => 
+          Object.values(item).some(val => 
+            String(val).toLowerCase().includes(lower)
+          )
+        );
+      }, [data, searchTerm]);
+
+      return (
+        <div className="min-h-screen p-4 md:p-8">
+          <div className="max-w-7xl mx-auto space-y-6">
+            
+            <header className="flex flex-col md:flex-row md:items-center justify-between bg-white p-6 rounded-xl shadow-sm border border-slate-100">
+              <div>
+                <h1 className="text-2xl md:text-3xl font-bold text-slate-900 flex items-center gap-3">
+                  <ServerIcon className="text-blue-600" size={32} />
+                  Florida Switch Replacement
+                </h1>
+                <p className="text-slate-500 mt-1 font-medium">Dashboard de Inventario (Soporta Excel .xlsx)</p>
+              </div>
+              
+              <div className="mt-4 md:mt-0">
+                <label className="flex items-center gap-2 px-4 py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-700 cursor-pointer transition-colors shadow-sm">
+                  <UploadIcon />
+                  <span className="font-medium">Cargar Archivo Excel</span>
+                  <input type="file" accept=".xlsx, .xls" className="hidden" onChange={handleFileUpload} />
+                </label>
+              </div>
+            </header>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100 flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Total Switches</p>
+                  <p className="text-3xl font-bold text-slate-800 mt-1">{stats.total}</p>
+                </div>
+                <div className="p-3 bg-blue-50 text-blue-600 rounded-lg"><ServerIcon size={24} /></div>
+              </div>
+              
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-green-100 flex items-center justify-between relative overflow-hidden">
+                <div className="absolute top-0 right-0 w-2 h-full bg-green-500"></div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Pendientes (Verde - N)</p>
+                  <p className="text-3xl font-bold text-green-600 mt-1">{stats.pending}</p>
+                </div>
+                <div className="p-3 bg-green-50 text-green-600 rounded-lg"><AlertCircleIcon /></div>
+              </div>
+              
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 flex items-center justify-between relative overflow-hidden">
+                <div className="absolute top-0 right-0 w-2 h-full bg-slate-800"></div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Completados (Negro - Y)</p>
+                  <p className="text-3xl font-bold text-slate-800 mt-1">{stats.completed}</p>
+                </div>
+                <div className="p-3 bg-slate-100 text-slate-800 rounded-lg"><CheckCircle2Icon /></div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden">
+              <div className="flex border-b border-slate-100">
+                <button
+                  onClick={() => setActiveTab('map')}
+                  className={`flex-1 flex items-center justify-center gap-2 py-4 font-medium transition-colors ${activeTab === 'map' ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/30' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <MapIcon /> Mapa de Ubicaciones
+                </button>
+                <button
+                  onClick={() => setActiveTab('table')}
+                  className={`flex-1 flex items-center justify-center gap-2 py-4 font-medium transition-colors ${activeTab === 'table' ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/30' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <ListIcon /> Tabla de Inventario
+                </button>
+              </div>
+
+              <div className="p-4 md:p-6">
+                <div className={activeTab === 'map' ? 'block' : 'hidden'}>
+                  <div className="h-[600px] w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center relative z-0">
+                    <LeafletMap locations={locations} />
+                  </div>
+                  <div className="mt-4 flex gap-6 justify-center text-sm font-medium text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <span className="w-4 h-4 rounded-full bg-green-500 inline-block shadow-sm"></span>
+                      Ubicación pendiente (N)
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-4 h-4 rounded-full bg-slate-800 inline-block shadow-sm"></span>
+                      Ubicación completada (Y)
+                    </div>
+                  </div>
+                </div>
+
+                <div className={activeTab === 'table' ? 'block' : 'hidden'}>
+                  <div className="mb-4 flex flex-col sm:flex-row justify-between items-center gap-4">
+                    <div className="relative w-full sm:w-96">
+                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"><SearchIcon /></div>
+                      <input
+                        type="text"
+                        placeholder="Buscar por Location, Hostname, IP..."
+                        className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                      />
+                    </div>
+                    <div className="text-sm text-slate-500 font-medium">
+                      Mostrando {filteredData.length} registros
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left text-sm whitespace-nowrap">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-xs">
+                        <tr>
+                          <th className="px-4 py-3 text-center">Completed?</th>
+                          <th className="px-4 py-3">Location Name</th>
+                          <th className="px-4 py-3">Hostname</th>
+                          <th className="px-4 py-3">IP Address</th>
+                          <th className="px-4 py-3">Serial Number</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredData.map((row, index) => {
+                          const isPending = String(row['Completed']).trim().toUpperCase() === 'N';
+                          return (
+                            <tr key={index} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="px-4 py-3 text-center">
+                                <span className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold text-xs ${isPending ? 'bg-green-100 text-green-700' : 'bg-slate-800 text-white'}`}>
+                                  {row['Completed'] || 'Y'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 font-medium text-slate-800">{row['Location Name']}</td>
+                              <td className="px-4 py-3 text-slate-600 font-mono text-xs">{row['Hostname']}</td>
+                              <td className="px-4 py-3 text-slate-600">{row['IP Address']}</td>
+                              <td className="px-4 py-3 text-slate-500 text-xs">{row['Serial Number']}</td>
+                            </tr>
+                          );
+                        })}
+                        {filteredData.length === 0 && (
+                          <tr>
+                            <td colSpan="5" className="px-4 py-8 text-center text-slate-500">
+                              No se encontraron resultados para la búsqueda.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
